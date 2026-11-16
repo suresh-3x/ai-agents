@@ -1,0 +1,551 @@
+<!doctype html>
+<html><head><meta charset="utf-8">
+<style>
+@font-face{font-family:PF;src:url(fonts/pf-700-normal.ttf);font-weight:700}
+@font-face{font-family:PF;src:url(fonts/pf-400-normal.ttf);font-weight:400}
+@font-face{font-family:PF;src:url(fonts/pf-400-italic.ttf);font-weight:400;font-style:italic}
+html,body{margin:0;background:#000}
+canvas{display:block}
+</style></head>
+<body><canvas id="c" width="1080" height="1920"></canvas>
+<script>
+const W = 1080, H = 1920;
+const cv = document.getElementById('c');
+const ctx = cv.getContext('2d');
+let TL = null;
+
+// ---------- helpers ----------
+const clamp = (v, a = 0, b = 1) => Math.max(a, Math.min(b, v));
+const lerp = (a, b, t) => a + (b - a) * t;
+const ease = t => t < .5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2;
+const easeOut = t => 1 - Math.pow(1 - t, 3);
+const easeIn = t => t * t * t;
+const smooth = (a, b, x) => { const t = clamp((x - a) / (b - a)); return t * t * (3 - 2 * t); };
+function rng(seed) { let s = seed >>> 0; return () => { s = (s * 1664525 + 1013904223) >>> 0; return s / 4294967296; }; }
+function off(w, h, fn) { const c = document.createElement('canvas'); c.width = w; c.height = h; fn(c.getContext('2d'), w, h); return c; }
+
+// ---------- precomputed textures ----------
+const grain = [0, 1, 2, 3].map(k => off(540, 960, (g, w, h) => {
+  const id = g.createImageData(w, h); const r = rng(99 + k);
+  for (let i = 0; i < id.data.length; i += 4) { const v = r() * 255; id.data[i] = id.data[i + 1] = id.data[i + 2] = v; id.data[i + 3] = 255; }
+  g.putImageData(id, 0, 0);
+}));
+const brushed = off(1080, 1920, (g, w, h) => {
+  const gr = g.createLinearGradient(0, 0, w, h);
+  gr.addColorStop(0, '#2b3036'); gr.addColorStop(.5, '#4a525b'); gr.addColorStop(1, '#22262b');
+  g.fillStyle = gr; g.fillRect(0, 0, w, h);
+  const r = rng(7);
+  for (let i = 0; i < 2600; i++) {
+    const y = r() * h; g.strokeStyle = `rgba(${r() < .5 ? '255,255,255' : '0,0,0'},${r() * .07})`;
+    g.lineWidth = r() * 2; g.beginPath(); const x = r() * w; g.moveTo(x - 400, y); g.lineTo(x + 400 + r() * 400, y); g.stroke();
+  }
+});
+const concrete = off(1080, 1920, (g, w, h) => {
+  g.fillStyle = '#16181b'; g.fillRect(0, 0, w, h);
+  const r = rng(3);
+  for (let i = 0; i < 9000; i++) { g.fillStyle = `rgba(255,255,255,${r() * .035})`; const s = r() * 3; g.fillRect(r() * w, r() * h, s, s); }
+  for (let i = 0; i < 40; i++) { const gr = g.createRadialGradient(r() * w, r() * h, 0, r() * w, r() * h, 300 * r()); gr.addColorStop(0, 'rgba(0,0,0,.25)'); gr.addColorStop(1, 'rgba(0,0,0,0)'); g.fillStyle = gr; g.fillRect(0, 0, w, h); }
+});
+const marbleVeins = (() => { const r = rng(21); const v = []; for (let i = 0; i < 26; i++) { const pts = []; let x = (r() - .5) * 14, z = 2 + r() * 40; for (let k = 0; k < 7; k++) { pts.push([x, z]); x += (r() - .5) * 1.6; z += r() * 2.5; } v.push(pts); } return v; })();
+
+// ---------- cars ----------
+function carBodyPath(c) { // modern hypercar, facing right, unit length, y up negative
+  c.beginPath();
+  c.moveTo(.03, -.06); c.lineTo(0, -.12); c.lineTo(.015, -.19); c.lineTo(.22, -.215);
+  c.quadraticCurveTo(.40, -.34, .57, -.325); c.quadraticCurveTo(.69, -.27, .81, -.185);
+  c.quadraticCurveTo(.93, -.15, .995, -.12); c.lineTo(1, -.075); c.lineTo(.975, -.05); c.lineTo(.03, -.05); c.closePath();
+}
+function vintageBodyPath(c) { // 1960s grand tourer
+  c.beginPath();
+  c.moveTo(.025, -.075); c.bezierCurveTo(0, -.15, .04, -.205, .16, -.212);
+  c.quadraticCurveTo(.30, -.22, .35, -.235); c.quadraticCurveTo(.43, -.345, .54, -.335);
+  c.quadraticCurveTo(.61, -.325, .655, -.245); c.bezierCurveTo(.76, -.228, .90, -.215, .965, -.165);
+  c.quadraticCurveTo(1.0, -.13, .985, -.075); c.lineTo(.96, -.055); c.lineTo(.04, -.055); c.closePath();
+}
+// draws a side-view car with base (wheel bottoms) at (x,y), length L. o: {color, hi, vintage, glow, rim, lights, alpha}
+function drawCar(c, x, y, L, o = {}) {
+  const vint = !!o.vintage;
+  c.save(); c.translate(x, y); c.scale(L * (o.flip ? -1 : 1), L);
+  if (o.flip) c.translate(-1, 0);
+  c.globalAlpha *= (o.alpha ?? 1);
+  // body
+  (vint ? vintageBodyPath : carBodyPath)(c);
+  const g = c.createLinearGradient(0, -.34, 0, -.05);
+  g.addColorStop(0, o.hi || '#9aa3ad'); g.addColorStop(.35, o.color || '#111'); g.addColorStop(1, o.dark || '#050505');
+  c.fillStyle = g; c.fill();
+  if (o.rim) { c.lineWidth = .004; c.strokeStyle = o.rim; c.shadowColor = o.rim; c.shadowBlur = 18; c.stroke(); c.shadowBlur = 0; }
+  // window
+  c.beginPath();
+  if (vint) { c.moveTo(.37, -.238); c.quadraticCurveTo(.44, -.33, .535, -.322); c.quadraticCurveTo(.60, -.31, .635, -.245); c.closePath(); }
+  else { c.moveTo(.32, -.235); c.quadraticCurveTo(.44, -.322, .565, -.31); c.quadraticCurveTo(.66, -.27, .72, -.215); c.lineTo(.33, -.222); c.closePath(); }
+  const wg = c.createLinearGradient(0, -.33, 0, -.2); wg.addColorStop(0, 'rgba(160,190,220,.55)'); wg.addColorStop(1, 'rgba(5,8,12,.95)');
+  c.fillStyle = wg; c.fill();
+  // shoulder highlight line
+  c.beginPath(); c.moveTo(.08, -.17); c.quadraticCurveTo(.5, vint ? -.2 : -.19, .95, -.125);
+  c.strokeStyle = 'rgba(255,255,255,.22)'; c.lineWidth = .0035; c.stroke();
+  // side intake (modern)
+  if (!vint) { c.beginPath(); c.moveTo(.3, -.09); c.quadraticCurveTo(.36, -.17, .45, -.15); c.lineTo(.42, -.09); c.closePath(); c.fillStyle = 'rgba(0,0,0,.55)'; c.fill(); }
+  // lights
+  if (o.lights !== false) {
+    c.shadowBlur = 25; c.shadowColor = '#cfefff'; c.fillStyle = '#eaf8ff';
+    if (vint) { c.beginPath(); c.ellipse(.955, -.15, .012, .018, 0, 0, 7); c.fill(); }
+    else { c.beginPath(); c.moveTo(.9, -.142); c.lineTo(.985, -.118); c.lineTo(.98, -.11); c.lineTo(.9, -.135); c.fill(); }
+    c.shadowColor = '#ff2030'; c.fillStyle = '#ff3344';
+    c.fillRect(vint ? .02 : .004, vint ? -.14 : -.16, .012, vint ? .02 : .03); c.shadowBlur = 0;
+  }
+  // wheels
+  const wr = vint ? .072 : .085;
+  for (const wx of [.2, .8]) {
+    c.beginPath(); c.arc(wx, -wr, wr + .01, Math.PI, 0); c.fillStyle = '#000'; c.fill(); // arch
+    c.beginPath(); c.arc(wx, -wr, wr, 0, 7); c.fillStyle = '#070707'; c.fill();
+    const rg = c.createRadialGradient(wx - .01, -wr - .01, 0, wx, -wr, wr * .72);
+    rg.addColorStop(0, vint ? '#e8e8e8' : '#7c848c'); rg.addColorStop(1, vint ? '#777' : '#1d2125');
+    c.beginPath(); c.arc(wx, -wr, wr * .68, 0, 7); c.fillStyle = rg; c.fill();
+    c.strokeStyle = vint ? 'rgba(40,40,40,.8)' : 'rgba(0,0,0,.8)'; c.lineWidth = vint ? .0015 : .006;
+    const n = vint ? 24 : 5, sp = (o.spin || 0);
+    for (let k = 0; k < n; k++) { const a = sp + k * Math.PI * 2 / n; c.beginPath(); c.moveTo(wx, -wr); c.lineTo(wx + Math.cos(a) * wr * .66, -wr + Math.sin(a) * wr * .66); c.stroke(); }
+    c.beginPath(); c.arc(wx, -wr, wr * .12, 0, 7); c.fillStyle = vint ? '#ccc' : '#c9a54a'; c.fill();
+  }
+  c.restore();
+}
+function carShadow(c, x, y, L, a = .7) {
+  const g = c.createRadialGradient(x + L / 2, y, 0, x + L / 2, y, L * .6);
+  g.addColorStop(0, `rgba(0,0,0,${a})`); g.addColorStop(1, 'rgba(0,0,0,0)');
+  c.save(); c.translate(x + L / 2, y); c.scale(1, .08); c.translate(-(x + L / 2), -y); c.fillStyle = g; c.fillRect(x - L * .2, y - L * .6, L * 1.4, L * 1.2); c.restore();
+}
+
+// ---------- captions ----------
+const KEY = ['BENEATH', 'SUPER-VAULTS', 'BIOMETRIC', 'BATCAVE', 'MUSEUM'];
+function isKey(w) { const u = w.toUpperCase().replace(/[^A-Z\-]/g, ''); return KEY.some(k => u.startsWith(k)); }
+function drawCaption(t) {
+  for (const s of TL.scenes) for (const cp of s.captions) {
+    if (t < cp.start || t > cp.end) continue;
+    const a = smooth(cp.start, cp.start + .2, t) * (1 - smooth(cp.end - .16, cp.end, t));
+    const rise = (1 - smooth(cp.start, cp.start + .35, t)) * 18;
+    ctx.save(); ctx.globalAlpha = a; ctx.font = '700 66px PF'; ctx.textBaseline = 'alphabetic';
+    const words = cp.text.split(' '), lines = [[]]; let lw = 0; const maxW = 900, sp = ctx.measureText(' ').width;
+    for (const w of words) { const ww = ctx.measureText(w).width; if (lw + ww > maxW && lines[lines.length - 1].length) { lines.push([]); lw = 0; } lines[lines.length - 1].push(w); lw += ww + sp; }
+    const lh = 86, y0 = 1470 - (lines.length - 1) * lh / 2 + rise;
+    lines.forEach((ln, i) => {
+      const tw = ln.reduce((s, w) => s + ctx.measureText(w).width, 0) + sp * (ln.length - 1);
+      let x = W / 2 - tw / 2; const y = y0 + i * lh;
+      for (const w of ln) {
+        const ww = ctx.measureText(w).width;
+        ctx.shadowColor = 'rgba(0,0,0,.85)'; ctx.shadowBlur = 24;
+        if (isKey(w)) { const g = ctx.createLinearGradient(0, y - 55, 0, y + 8); g.addColorStop(0, '#fff3c4'); g.addColorStop(.5, '#d9b25a'); g.addColorStop(1, '#a87d2c'); ctx.fillStyle = g; }
+        else ctx.fillStyle = '#ffffff';
+        ctx.fillText(w, x, y); x += ww + sp;
+      }
+    });
+    ctx.restore();
+  }
+}
+
+// ---------- 3D vault room (scenes 3 & 7) ----------
+const F = 900, CX = W / 2, CY = 820;
+function proj(X, Y, Z, cam) { const z = Z - cam.z; if (z < .2) return null; const s = F / z; return [CX + (X - cam.x) * s, CY + (Y - cam.y) * s, s]; }
+function quad(c, pts, cam) { const p = pts.map(q => proj(q[0], q[1], q[2], cam)); if (p.some(v => !v)) return false; c.beginPath(); c.moveTo(p[0][0], p[0][1]); for (let i = 1; i < p.length; i++) c.lineTo(p[i][0], p[i][1]); c.closePath(); return true; }
+const ROOM = { w: 7, floor: 2.2, ceil: -4.2, z0: 1, z1: 46 };
+function drawVault(t, cam, o) {
+  const lightOn = o.lightOn || (() => 1);
+  ctx.fillStyle = '#020203'; ctx.fillRect(0, 0, W, H);
+  const zN = Math.max(ROOM.z0, cam.z + .3), zF = ROOM.z1;
+  // walls
+  for (const sx of [-1, 1]) {
+    if (quad(ctx, [[sx * ROOM.w, ROOM.ceil, zN], [sx * ROOM.w, ROOM.ceil, zF], [sx * ROOM.w, ROOM.floor, zF], [sx * ROOM.w, ROOM.floor, zN]], cam)) {
+      const g = ctx.createLinearGradient(sx < 0 ? 0 : W, 0, CX, 0); g.addColorStop(0, '#15171a'); g.addColorStop(1, '#060607'); ctx.fillStyle = g; ctx.fill();
+    }
+    // wall lit panels
+    for (let z = 5; z < zF; z += 6) {
+      const on = lightOn(z);
+      if (on <= 0.01) continue;
+      if (quad(ctx, [[sx * ROOM.w, -2.6, z], [sx * ROOM.w, -2.6, z + 3.5], [sx * ROOM.w, 1.4, z + 3.5], [sx * ROOM.w, 1.4, z]], cam)) {
+        ctx.fillStyle = `rgba(200,215,230,${.05 * on})`; ctx.fill();
+      }
+    }
+  }
+  // back wall
+  if (quad(ctx, [[-ROOM.w, ROOM.ceil, zF], [ROOM.w, ROOM.ceil, zF], [ROOM.w, ROOM.floor, zF], [-ROOM.w, ROOM.floor, zF]], cam)) { ctx.fillStyle = '#0b0c0e'; ctx.fill(); }
+  // floor (black marble)
+  if (quad(ctx, [[-ROOM.w, ROOM.floor, zN], [ROOM.w, ROOM.floor, zN], [ROOM.w, ROOM.floor, zF], [-ROOM.w, ROOM.floor, zF]], cam)) {
+    const pN = proj(0, ROOM.floor, zN, cam), pF = proj(0, ROOM.floor, zF, cam);
+    const g = ctx.createLinearGradient(0, Math.min(H, pN[1]), 0, pF[1]); g.addColorStop(0, '#0d0e10'); g.addColorStop(1, '#030304'); ctx.fillStyle = g; ctx.fill();
+  }
+  ctx.save(); ctx.strokeStyle = 'rgba(255,255,255,.05)'; ctx.lineWidth = 1.2;
+  for (const v of marbleVeins) { ctx.beginPath(); let ok = false; for (const [x, z] of v) { const p = proj(x, ROOM.floor, z, cam); if (!p) continue; ok ? ctx.lineTo(p[0], p[1]) : ctx.moveTo(p[0], p[1]); ok = true; } ctx.stroke(); }
+  ctx.restore();
+  // ceiling lights + floor reflections
+  const panels = [];
+  for (let z = 3; z < zF - 1; z += 4) panels.push(z);
+  for (let pass = 0; pass < 2; pass++) for (const z of panels.slice().reverse()) {
+    const on = lightOn(z); if (on <= 0.01) continue;
+    const Y = pass ? ROOM.floor + (ROOM.floor - ROOM.ceil) : ROOM.ceil + .02;
+    for (const [x0, x1] of [[-5.2, -1.2], [1.2, 5.2]]) {
+      if (!quad(ctx, [[x0, Y, z], [x1, Y, z], [x1, Y, z + .9], [x0, Y, z + .9]], cam)) continue;
+      ctx.save();
+      if (pass) { ctx.globalAlpha = .16 * on; ctx.filter = 'blur(6px)'; ctx.fillStyle = '#dfe9ff'; }
+      else { ctx.globalAlpha = on; ctx.shadowColor = '#cfe3ff'; ctx.shadowBlur = 40; ctx.fillStyle = '#f4f8ff'; }
+      ctx.fill(); ctx.restore();
+    }
+    // central strip
+    if (!quad(ctx, [[-.25, Y, z - 1.5], [.25, Y, z - 1.5], [.25, Y, z + 2.4], [-.25, Y, z + 2.4]], cam)) continue;
+    ctx.save(); ctx.globalAlpha = (pass ? .12 : .9) * on; if (!pass) { ctx.shadowColor = '#fff'; ctx.shadowBlur = 30; } else ctx.filter = 'blur(5px)';
+    ctx.fillStyle = '#fff'; ctx.fill(); ctx.restore();
+  }
+  // overall ambient bloom from lights
+  const amb = o.ambient ?? 1;
+  if (amb > 0) { const g = ctx.createRadialGradient(CX, CY - 200, 0, CX, CY, 900); g.addColorStop(0, `rgba(190,210,240,${.10 * amb})`); g.addColorStop(1, 'rgba(0,0,0,0)'); ctx.fillStyle = g; ctx.fillRect(0, 0, W, H); }
+  // cars (far to near)
+  const cars = o.cars.slice().sort((a, b) => b.z - a.z);
+  for (const car of cars) {
+    const p = proj(car.x, ROOM.floor, car.z, cam); if (!p) continue;
+    const s = p[2], L = 4.6 * s, lit = clamp(lightOn(car.z) * .85 + lightOn(car.z - 4) * .15);
+    // turntable
+    ctx.save(); ctx.translate(p[0], p[1]); ctx.scale(1, .16);
+    const tg = ctx.createRadialGradient(0, 0, 0, 0, 0, L * .62); tg.addColorStop(0, `rgba(30,32,36,${.9})`); tg.addColorStop(.9, 'rgba(20,22,25,.9)'); tg.addColorStop(1, 'rgba(0,0,0,0)');
+    ctx.fillStyle = tg; ctx.beginPath(); ctx.arc(0, 0, L * .62, 0, 7); ctx.fill();
+    ctx.strokeStyle = `rgba(120,200,255,${.35 + .5 * lit})`; ctx.lineWidth = 6 / .16 * Math.min(1, s / 60); ctx.shadowColor = '#5cc8ff'; ctx.shadowBlur = 30;
+    ctx.beginPath(); ctx.arc(0, 0, L * .58, 0, 7); ctx.stroke(); ctx.restore();
+    // pseudo rotation via horizontal squash
+    const rot = Math.cos(t * .45 + car.ph), sx = .62 + .38 * Math.abs(rot), flip = rot < 0;
+    ctx.save(); ctx.translate(p[0], p[1]); ctx.scale(sx, 1);
+    // reflection
+    ctx.save(); ctx.scale(1, -1); ctx.globalAlpha = .22 * lit; drawCar(ctx, -L / 2, 0, L, { ...car.style, flip, lights: false }); ctx.restore();
+    ctx.globalAlpha = 1;
+    if (lit < .98) { // darkness: silhouette + rim glow
+      drawCar(ctx, -L / 2, 0, L, { ...car.style, flip, alpha: 1, hi: lit > .02 ? car.style.hi : '#0a0a0a', color: '#050505', rim: `rgba(110,190,255,${.55 * (1 - lit)})`, lights: true });
+      ctx.globalAlpha = lit;
+    }
+    if (lit > .02) drawCar(ctx, -L / 2, 0, L, { ...car.style, flip });
+    ctx.restore();
+    // spot cone
+    if (lit > .02) { ctx.save(); ctx.globalAlpha = .07 * lit; const g = ctx.createLinearGradient(0, p[1] - 4 * s, 0, p[1]); g.addColorStop(0, 'rgba(255,255,255,0)'); g.addColorStop(1, '#fff'); ctx.fillStyle = g; ctx.beginPath(); ctx.moveTo(p[0] - .3 * s, p[1] - 6.4 * s); ctx.lineTo(p[0] + .3 * s, p[1] - 6.4 * s); ctx.lineTo(p[0] + L * .55, p[1]); ctx.lineTo(p[0] - L * .55, p[1]); ctx.fill(); ctx.restore(); }
+  }
+}
+const VAULT_CARS = [
+  { x: -3.4, z: 9, ph: 0, style: { color: '#14161a', hi: '#8d97a3' } },
+  { x: 3.4, z: 9, ph: 1.7, style: { color: '#e8e8e6', hi: '#ffffff', dark: '#8b8f94' } },
+  { x: -3.4, z: 17, ph: 2.6, style: { color: '#8e0c12', hi: '#ff5a5a', dark: '#2a0003', vintage: true } },
+  { x: 3.4, z: 17, ph: .9, style: { color: '#c7861a', hi: '#ffd27a', dark: '#3a2200' } },
+  { x: 0, z: 25, ph: 3.4, style: { color: '#0d2a52', hi: '#6aa7ff', dark: '#020814' } },
+  { x: -3.4, z: 31, ph: 4.4, style: { color: '#1b1b1b', hi: '#bbbbbb' } },
+  { x: 3.4, z: 31, ph: 5.1, style: { color: '#1e4d2b', hi: '#7fd49a', dark: '#03140a' } },
+];
+
+// ---------- SCENE 1: top-down mansion, car sinks ----------
+function scene1(t, d) {
+  const p = t / d;
+  const zoom = lerp(.95, 1.75, easeIn(clamp(p * 1.05)) * .6 + ease(p) * .4);
+  ctx.fillStyle = '#05070c'; ctx.fillRect(0, 0, W, H);
+  ctx.save(); ctx.translate(W / 2, H * .5); ctx.scale(zoom, zoom); ctx.rotate(lerp(-.08, 0, ease(p))); ctx.translate(-540, -980);
+  // lawn / ground
+  const lg = ctx.createRadialGradient(540, 980, 100, 540, 980, 1300); lg.addColorStop(0, '#13201a'); lg.addColorStop(1, '#04070a'); ctx.fillStyle = lg; ctx.fillRect(-800, -800, 2700, 3600);
+  // garden rows
+  const r = rng(5); ctx.fillStyle = 'rgba(30,60,40,.55)';
+  for (let i = 0; i < 70; i++) { ctx.beginPath(); ctx.arc(r() * 1600 - 260, r() * 2600 - 300, 18 + r() * 30, 0, 7); ctx.fill(); }
+  // driveway (stone)
+  ctx.fillStyle = '#2b2d31'; ctx.fillRect(420, 1080, 240, 1200);
+  ctx.fillStyle = '#34373c'; ctx.fillRect(330, 1080, 420, 330);
+  ctx.strokeStyle = 'rgba(255,255,255,.05)'; for (let y = 1080; y < 2280; y += 40) { ctx.beginPath(); ctx.moveTo(420, y); ctx.lineTo(660, y); ctx.stroke(); }
+  // driveway lights
+  for (let y = 1450; y < 2280; y += 110) for (const x of [410, 670]) { ctx.save(); ctx.shadowColor = '#ffcf7a'; ctx.shadowBlur = 22; ctx.fillStyle = '#ffe2a8'; ctx.beginPath(); ctx.arc(x, y, 5, 0, 7); ctx.fill(); ctx.restore(); }
+  // mansion roof blocks
+  const blocks = [[120, 420, 520, 560], [560, 300, 440, 520], [300, 820, 520, 240]];
+  for (const [x, y, w, h] of blocks) {
+    ctx.save(); ctx.shadowColor = 'rgba(0,0,0,.8)'; ctx.shadowBlur = 50; ctx.shadowOffsetX = 25; ctx.shadowOffsetY = 25;
+    const g = ctx.createLinearGradient(x, y, x + w, y + h); g.addColorStop(0, '#d9dde2'); g.addColorStop(1, '#8e959c'); ctx.fillStyle = g; ctx.fillRect(x, y, w, h); ctx.restore();
+    ctx.strokeStyle = 'rgba(0,0,0,.25)'; ctx.lineWidth = 3; ctx.strokeRect(x + 14, y + 14, w - 28, h - 28);
+  }
+  // skylights glowing (warm windows)
+  ctx.save(); ctx.shadowColor = '#ffb85c'; ctx.shadowBlur = 30; ctx.fillStyle = '#ffcf8a';
+  for (const [x, y, w, h] of [[180, 480, 160, 26], [180, 540, 160, 26], [640, 360, 280, 22], [360, 880, 400, 20]]) ctx.fillRect(x, y, w, h);
+  ctx.restore();
+  // pool
+  ctx.save(); const pg = ctx.createLinearGradient(700, 880, 960, 1200); pg.addColorStop(0, '#2fe0ff'); pg.addColorStop(1, '#0a6fb0');
+  ctx.shadowColor = '#3ad8ff'; ctx.shadowBlur = 60; ctx.fillStyle = pg; ctx.fillRect(820, 880, 150, 420); ctx.restore();
+  ctx.strokeStyle = 'rgba(255,255,255,.25)'; for (let i = 0; i < 6; i++) { ctx.beginPath(); ctx.moveTo(830, 900 + i * 70 + Math.sin(t * 2 + i) * 6); ctx.bezierCurveTo(870, 890 + i * 70, 920, 920 + i * 70, 960, 900 + i * 70); ctx.stroke(); }
+  // hydraulic platform
+  const sink = smooth(.28, .9, p);
+  const px = 540, py = 1245, pw = 230, ph = 330;
+  ctx.save(); ctx.fillStyle = '#000'; ctx.fillRect(px - pw / 2, py - ph / 2, pw, ph); // shaft opening
+  const glow = smooth(.15, .35, p);
+  ctx.shadowColor = '#4fd2ff'; ctx.shadowBlur = 40 * glow; ctx.strokeStyle = `rgba(110,220,255,${glow})`; ctx.lineWidth = 6; ctx.strokeRect(px - pw / 2, py - ph / 2, pw, ph); ctx.restore();
+  // platform+car shrinking with depth
+  const sc = lerp(1, .55, sink), dark = sink;
+  ctx.save(); ctx.translate(px, py); ctx.scale(sc, sc);
+  ctx.fillStyle = `rgb(${lerp(60, 5, dark)},${lerp(64, 6, dark)},${lerp(70, 8, dark)})`; ctx.fillRect(-pw / 2 + 8, -ph / 2 + 8, pw - 16, ph - 16);
+  // top-down car
+  const cg = ctx.createLinearGradient(-80, 0, 80, 0); cg.addColorStop(0, '#050505'); cg.addColorStop(.5, '#2a2d31'); cg.addColorStop(1, '#050505');
+  ctx.fillStyle = cg; ctx.beginPath(); ctx.roundRect(-78, -140, 156, 280, [60, 60, 34, 34]); ctx.fill();
+  ctx.fillStyle = 'rgba(120,150,180,.35)'; ctx.beginPath(); ctx.roundRect(-58, -62, 116, 92, 26); ctx.fill();
+  ctx.fillStyle = '#000'; ctx.beginPath(); ctx.roundRect(-52, 40, 104, 70, 14); ctx.fill();
+  ctx.save(); ctx.shadowColor = '#d8f3ff'; ctx.shadowBlur = 25; ctx.fillStyle = '#e8f8ff'; ctx.fillRect(-66, -136, 34, 6); ctx.fillRect(32, -136, 34, 6);
+  ctx.shadowColor = '#ff2a3a'; ctx.fillStyle = '#ff3b4a'; ctx.fillRect(-70, 132, 140, 5); ctx.restore();
+  ctx.fillStyle = `rgba(0,0,0,${dark * .85})`; ctx.fillRect(-pw / 2, -ph / 2, pw, ph);
+  ctx.restore();
+  ctx.restore();
+  // twilight sky tint
+  const tg = ctx.createLinearGradient(0, 0, 0, H); tg.addColorStop(0, 'rgba(40,30,90,.35)'); tg.addColorStop(1, 'rgba(10,20,40,.25)'); ctx.fillStyle = tg; ctx.fillRect(0, 0, W, H);
+  // plunge flash into next scene
+  ctx.fillStyle = `rgba(0,0,0,${smooth(.88, 1, p)})`; ctx.fillRect(0, 0, W, H);
+}
+
+// ---------- SCENE 2: glass elevator shaft ----------
+function scene2(t, d) {
+  const p = t / d, speed = 520, off = t * speed;
+  ctx.fillStyle = '#000'; ctx.fillRect(0, 0, W, H);
+  // concrete shaft scrolling up (camera descending)
+  const oy = -(off % H);
+  ctx.globalAlpha = .9; ctx.drawImage(concrete, 0, oy); ctx.drawImage(concrete, 0, oy + H); ctx.globalAlpha = 1;
+  // panel seams
+  ctx.strokeStyle = 'rgba(0,0,0,.6)'; ctx.lineWidth = 4;
+  for (let y = -(off % 360); y < H; y += 360) { ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(W, y); ctx.stroke(); }
+  // neon strips on shaft walls
+  for (const [x, col] of [[70, '#26d8ff'], [1010, '#ff2bd6']]) { ctx.save(); ctx.shadowColor = col; ctx.shadowBlur = 50; ctx.fillStyle = col; ctx.fillRect(x - 5, 0, 10, H); ctx.restore(); const g = ctx.createLinearGradient(x, 0, x < W / 2 ? x + 420 : x - 420, 0); g.addColorStop(0, col + '40'); g.addColorStop(1, col + '00'); ctx.fillStyle = g; ctx.fillRect(Math.min(x, x < W / 2 ? x + 420 : x - 420), 0, 420, H); }
+  // passing light rings
+  for (let y = -(off * 1.0 % 700); y < H + 700; y += 700) { const g = ctx.createLinearGradient(0, y - 60, 0, y + 60); g.addColorStop(0, 'rgba(255,255,255,0)'); g.addColorStop(.5, 'rgba(200,240,255,.22)'); g.addColorStop(1, 'rgba(255,255,255,0)'); ctx.fillStyle = g; ctx.fillRect(0, y - 60, W, 120); }
+  // elevator cabin (slight bob)
+  const bob = Math.sin(t * 3) * 3, cx = 140, cy = 560 + bob, cw = 800, ch = 760;
+  ctx.save();
+  ctx.fillStyle = 'rgba(140,220,255,.06)'; ctx.fillRect(cx, cy, cw, ch);
+  ctx.shadowColor = '#5fe0ff'; ctx.shadowBlur = 40; ctx.strokeStyle = 'rgba(150,235,255,.85)'; ctx.lineWidth = 5; ctx.strokeRect(cx, cy, cw, ch);
+  ctx.lineWidth = 2; ctx.beginPath(); ctx.moveTo(cx + cw / 2, cy); ctx.lineTo(cx + cw / 2, cy + ch); ctx.stroke();
+  ctx.restore();
+  // floor glow
+  ctx.save(); ctx.shadowColor = '#7fe6ff'; ctx.shadowBlur = 60; ctx.fillStyle = '#bff3ff'; ctx.fillRect(cx, cy + ch - 14, cw, 14); ctx.restore();
+  const fg = ctx.createLinearGradient(0, cy + ch - 300, 0, cy + ch); fg.addColorStop(0, 'rgba(120,230,255,0)'); fg.addColorStop(1, 'rgba(120,230,255,.18)'); ctx.fillStyle = fg; ctx.fillRect(cx, cy + ch - 300, cw, 300);
+  // car inside
+  carShadow(ctx, cx + 40, cy + ch - 14, 720, .8);
+  drawCar(ctx, cx + 40, cy + ch - 16, 720, { color: '#0c0d0f', hi: '#5b6876', rim: 'rgba(110,220,255,.35)' });
+  // glass reflections
+  ctx.save(); ctx.globalAlpha = .08; ctx.fillStyle = '#fff'; ctx.beginPath(); ctx.moveTo(cx + 120, cy); ctx.lineTo(cx + 260, cy); ctx.lineTo(cx + 60, cy + ch); ctx.lineTo(cx - 80 + 80, cy + ch); ctx.fill(); ctx.restore();
+  // cables
+  ctx.strokeStyle = 'rgba(160,170,180,.5)'; ctx.lineWidth = 3; for (const x of [cx + 200, cx + cw - 200]) { ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, cy); ctx.stroke(); }
+  // fade in / fade to black (hide the cut)
+  ctx.fillStyle = `rgba(0,0,0,${Math.max(1 - smooth(0, .12, p), smooth(.86, 1, p))})`; ctx.fillRect(0, 0, W, H);
+}
+
+// ---------- SCENE 3: doors open, vault reveal ----------
+function scene3(t, d) {
+  const p = t / d;
+  const cam = { x: 0, y: 0, z: lerp(-3, 2.5, ease(p)) };
+  drawVault(t, cam, { cars: VAULT_CARS });
+  // elevator doors sliding open
+  const o = easeOut(smooth(.03, .26, p)) * (W / 2 + 40);
+  if (o < W / 2 + 30) for (const s of [-1, 1]) {
+    ctx.save(); ctx.translate(W / 2 + s * o, 0);
+    ctx.fillStyle = '#0c0d0f'; ctx.fillRect(s < 0 ? -W / 2 : 0, 0, W / 2, H);
+    ctx.drawImage(brushed, s < 0 ? -W / 2 : 0, 0, W / 2, H); ctx.fillStyle = 'rgba(0,0,0,.55)'; ctx.fillRect(s < 0 ? -W / 2 : 0, 0, W / 2, H);
+    ctx.shadowColor = '#fff'; ctx.shadowBlur = 40; ctx.fillStyle = 'rgba(255,255,255,.8)'; ctx.fillRect(-2, 0, 4, H);
+    ctx.restore();
+  }
+  ctx.fillStyle = `rgba(0,0,0,${1 - smooth(0, .06, p)})`; ctx.fillRect(0, 0, W, H);
+}
+
+// ---------- SCENE 4: retinal scanner + vault doors ----------
+function scene4(t, d) {
+  const p = t / d, split = .55;
+  if (p < split + .05) {
+    const q = p / split, z = lerp(1.0, 1.18, q);
+    ctx.save(); ctx.translate(W / 2, 820); ctx.scale(z, z); ctx.translate(-W / 2, -820);
+    ctx.drawImage(brushed, 0, 0);
+    // bezel
+    const cx = 540, cy = 820;
+    let g = ctx.createRadialGradient(cx - 80, cy - 80, 50, cx, cy, 380); g.addColorStop(0, '#9aa2ab'); g.addColorStop(.7, '#3a4048'); g.addColorStop(1, '#15181c');
+    ctx.save(); ctx.shadowColor = 'rgba(0,0,0,.8)'; ctx.shadowBlur = 60; ctx.fillStyle = g; ctx.beginPath(); ctx.arc(cx, cy, 380, 0, 7); ctx.fill(); ctx.restore();
+    ctx.fillStyle = '#05080c'; ctx.beginPath(); ctx.arc(cx, cy, 310, 0, 7); ctx.fill();
+    // iris
+    g = ctx.createRadialGradient(cx, cy, 40, cx, cy, 260); g.addColorStop(0, '#06111c'); g.addColorStop(.35, '#0e5f9a'); g.addColorStop(.8, '#0a2f55'); g.addColorStop(1, '#020509');
+    ctx.fillStyle = g; ctx.beginPath(); ctx.arc(cx, cy, 260, 0, 7); ctx.fill();
+    const r = rng(11); ctx.lineWidth = 2;
+    for (let i = 0; i < 260; i++) { const a = r() * 7, r0 = 70 + r() * 20, r1 = 170 + r() * 90; ctx.strokeStyle = `rgba(${90 + r() * 80},${190 + r() * 60},255,${.15 + r() * .3})`; ctx.beginPath(); ctx.moveTo(cx + Math.cos(a) * r0, cy + Math.sin(a) * r0); ctx.quadraticCurveTo(cx + Math.cos(a + .2) * (r0 + r1) / 2, cy + Math.sin(a + .2) * (r0 + r1) / 2, cx + Math.cos(a) * r1, cy + Math.sin(a) * r1); ctx.stroke(); }
+    const pupil = lerp(78, 58, smooth(.3, .6, q));
+    ctx.fillStyle = '#000'; ctx.beginPath(); ctx.arc(cx, cy, pupil, 0, 7); ctx.fill();
+    ctx.fillStyle = 'rgba(255,255,255,.75)'; ctx.beginPath(); ctx.ellipse(cx - 70, cy - 90, 26, 16, -.6, 0, 7); ctx.fill();
+    // HUD rings
+    ctx.save(); ctx.shadowColor = '#3cc8ff'; ctx.shadowBlur = 25; ctx.strokeStyle = 'rgba(80,210,255,.9)'; ctx.lineWidth = 4;
+    for (const [rr, sp, seg] of [[290, .6, 6], [330, -.35, 14], [355, .2, 40]]) { for (let k = 0; k < seg; k++) { const a = t * sp + k * Math.PI * 2 / seg; ctx.beginPath(); ctx.arc(cx, cy, rr, a, a + Math.PI * 2 / seg * .6); ctx.stroke(); } ctx.lineWidth = 2; }
+    // scan line
+    const sy = cy + Math.sin(t * 3.2) * 260;
+    const sg = ctx.createLinearGradient(0, sy - 40, 0, sy + 40); sg.addColorStop(0, 'rgba(80,220,255,0)'); sg.addColorStop(.5, 'rgba(140,240,255,.9)'); sg.addColorStop(1, 'rgba(80,220,255,0)');
+    ctx.fillStyle = sg; ctx.beginPath(); ctx.arc(cx, cy, 310, 0, 7); ctx.save(); ctx.clip(); ctx.fillRect(cx - 320, sy - 40, 640, 80); ctx.restore();
+    ctx.restore();
+    // HUD text
+    const granted = q > .62;
+    ctx.font = '600 34px monospace'; ctx.textAlign = 'center';
+    ctx.fillStyle = granted ? '#7dffb2' : '#7fdcff'; ctx.shadowColor = ctx.fillStyle; ctx.shadowBlur = 20;
+    ctx.fillText(granted ? 'IDENTITY VERIFIED' : 'BIOMETRIC SCAN', cx, cy - 560);
+    ctx.font = '600 30px monospace';
+    ctx.fillText(granted ? 'ACCESS GRANTED — VAULT 01' : `RETINA MATCH ${Math.min(99, Math.floor(q / .62 * 99)).toString().padStart(2, '0')}%`, cx, cy - 435);
+    ctx.shadowBlur = 0; ctx.textAlign = 'left';
+    // status LEDs
+    for (let k = 0; k < 5; k++) { ctx.save(); const on = granted || q * 8 > k; ctx.fillStyle = on ? (granted ? '#59ff9c' : '#46c9ff') : '#1a2128'; ctx.shadowColor = ctx.fillStyle; ctx.shadowBlur = on ? 20 : 0; ctx.beginPath(); ctx.arc(cx - 120 + k * 60, cy - 500, 10, 0, 7); ctx.fill(); ctx.restore(); }
+    ctx.restore();
+    // cool grade
+    ctx.fillStyle = 'rgba(20,60,110,.18)'; ctx.fillRect(0, 0, W, H);
+  }
+  if (p >= split) {
+    const q = (p - split) / (1 - split);
+    const a = smooth(0, .12, q);
+    // light behind the door
+    ctx.save(); ctx.globalAlpha = a;
+    const lg = ctx.createRadialGradient(W / 2, H / 2, 0, W / 2, H / 2, 1100); lg.addColorStop(0, '#ffffff'); lg.addColorStop(.4, '#cfe0f5'); lg.addColorStop(1, '#2b3442');
+    ctx.fillStyle = lg; ctx.fillRect(0, 0, W, H);
+    // doors
+    const o = easeIn(smooth(.25, 1, q)) * (W / 2 + 60);
+    for (const s of [-1, 1]) {
+      ctx.save(); ctx.translate(W / 2 + s * o, 0);
+      const x0 = s < 0 ? -W / 2 : 0;
+      ctx.drawImage(brushed, x0, 0, W / 2, H);
+      ctx.fillStyle = 'rgba(10,14,20,.35)'; ctx.fillRect(x0, 0, W / 2, H);
+      // bolts & ribs
+      ctx.strokeStyle = 'rgba(0,0,0,.5)'; ctx.lineWidth = 6;
+      for (let y = 200; y < H; y += 300) { ctx.beginPath(); ctx.moveTo(x0 + 40, y); ctx.lineTo(x0 + W / 2 - 40, y); ctx.stroke(); }
+      for (let y = 140; y < H; y += 200) { const bx = s < 0 ? -40 : 40; const bg = ctx.createRadialGradient(bx - 6, y - 6, 2, bx, y, 22); bg.addColorStop(0, '#e6eaee'); bg.addColorStop(1, '#4b5158'); ctx.fillStyle = bg; ctx.beginPath(); ctx.arc(bx, y, 20, 0, 7); ctx.fill(); }
+      ctx.fillStyle = '#000'; ctx.fillRect(s < 0 ? -6 : 0, 0, 6, H);
+      ctx.restore();
+    }
+    // light leak in the seam
+    const seam = smooth(.1, .3, q) * (1 - smooth(.9, 1, q));
+    ctx.save(); ctx.globalAlpha = seam; ctx.shadowColor = '#fff'; ctx.shadowBlur = 80; ctx.fillStyle = '#fff'; ctx.fillRect(W / 2 - 3 - o, 0, 6 + o * 2, H); ctx.restore();
+    ctx.restore();
+    ctx.fillStyle = `rgba(255,255,255,${smooth(.88, 1, q) * .85})`; ctx.fillRect(0, 0, W, H);
+  }
+}
+
+// ---------- SCENE 5: private lounge, whiskey & white supercar ----------
+function scene5(t, d) {
+  const p = t / d, e = ease(p);
+  const pan = lerp(170, -120, e);
+  // gallery behind glass (cool, bright)
+  ctx.save(); ctx.translate(pan * .45, 0);
+  ctx.filter = `blur(${lerp(9, 0, smooth(.15, .7, p)).toFixed(1)}px)`;
+  let g = ctx.createLinearGradient(0, 0, 0, H); g.addColorStop(0, '#9fb3c8'); g.addColorStop(.45, '#e9f1fb'); g.addColorStop(.62, '#cdd8e4'); g.addColorStop(1, '#6d7b8a');
+  ctx.fillStyle = g; ctx.fillRect(-300, 0, W + 600, H);
+  // ceiling light bars
+  for (let i = -2; i < 7; i++) { ctx.save(); ctx.shadowColor = '#fff'; ctx.shadowBlur = 50; ctx.fillStyle = '#fff'; ctx.fillRect(i * 220 - 40, 330, 160, 14); ctx.restore(); }
+  // spotlight cones
+  for (const x of [380, 760]) { const cg = ctx.createLinearGradient(0, 340, 0, 1120); cg.addColorStop(0, 'rgba(255,255,255,.65)'); cg.addColorStop(1, 'rgba(255,255,255,0)'); ctx.fillStyle = cg; ctx.beginPath(); ctx.moveTo(x - 40, 340); ctx.lineTo(x + 40, 340); ctx.lineTo(x + 360, 1120); ctx.lineTo(x - 360, 1120); ctx.fill(); }
+  // plinth
+  ctx.fillStyle = '#f4f7fa'; ctx.fillRect(40, 1080, 1060, 40); ctx.fillStyle = '#b9c3cd'; ctx.fillRect(40, 1120, 1060, 60);
+  carShadow(ctx, 110, 1082, 940, .45);
+  drawCar(ctx, 110, 1082, 940, { color: '#eef1f4', hi: '#ffffff', dark: '#9aa3ad' });
+  ctx.restore();
+  ctx.filter = 'none';
+  // glass wall mullions + reflections
+  ctx.save(); ctx.translate(pan * .8, 0);
+  ctx.fillStyle = '#0c0a08'; for (const x of [-260, 300, 860, 1420]) ctx.fillRect(x, 0, 26, H);
+  ctx.fillStyle = '#0c0a08'; ctx.fillRect(-400, 1200, W + 800, 30);
+  ctx.globalAlpha = .07; ctx.fillStyle = '#ffd9a0'; ctx.beginPath(); ctx.moveTo(380, 0); ctx.lineTo(560, 0); ctx.lineTo(220, 1200); ctx.lineTo(40, 1200); ctx.fill();
+  ctx.restore();
+  // warm lounge interior (foreground)
+  g = ctx.createLinearGradient(0, 1150, 0, H); g.addColorStop(0, '#2a1608'); g.addColorStop(1, '#0a0502'); ctx.fillStyle = g; ctx.fillRect(0, 1210, W, H);
+  // walnut table
+  ctx.save(); ctx.translate(pan * 1.3, 0);
+  g = ctx.createLinearGradient(0, 1380, 0, 1700); g.addColorStop(0, '#5a3418'); g.addColorStop(1, '#1d0e05'); ctx.fillStyle = g;
+  ctx.beginPath(); ctx.moveTo(-500, 1400); ctx.lineTo(1500, 1400); ctx.lineTo(1500, H); ctx.lineTo(-500, H); ctx.fill();
+  ctx.strokeStyle = 'rgba(0,0,0,.25)'; ctx.lineWidth = 2; for (let i = 0; i < 18; i++) { ctx.beginPath(); ctx.moveTo(-500, 1420 + i * 28); ctx.bezierCurveTo(0, 1410 + i * 30, 600, 1440 + i * 26, 1500, 1420 + i * 29); ctx.stroke(); }
+  ctx.restore();
+  // amber lamp glow
+  g = ctx.createRadialGradient(80, 1300, 0, 80, 1300, 900); g.addColorStop(0, 'rgba(255,160,60,.55)'); g.addColorStop(1, 'rgba(255,140,40,0)'); ctx.fillStyle = g; ctx.fillRect(0, 0, W, H);
+  // decanter + tumbler (foreground, blur increases)
+  ctx.save(); ctx.translate(pan * 1.6, 0); ctx.filter = `blur(${lerp(0, 12, smooth(.38, .8, p)).toFixed(1)}px)`;
+  const dx = 250, dy = 1430;
+  // decanter body
+  ctx.beginPath(); ctx.moveTo(dx - 120, dy); ctx.lineTo(dx - 135, dy - 330); ctx.quadraticCurveTo(dx - 130, dy - 390, dx - 60, dy - 410); ctx.lineTo(dx - 38, dy - 470); ctx.lineTo(dx + 38, dy - 470); ctx.lineTo(dx + 60, dy - 410); ctx.quadraticCurveTo(dx + 130, dy - 390, dx + 135, dy - 330); ctx.lineTo(dx + 120, dy); ctx.closePath();
+  ctx.fillStyle = 'rgba(255,230,190,.10)'; ctx.fill(); ctx.strokeStyle = 'rgba(255,235,200,.55)'; ctx.lineWidth = 4; ctx.stroke();
+  ctx.save(); ctx.clip(); g = ctx.createLinearGradient(0, dy - 230, 0, dy); g.addColorStop(0, 'rgba(230,130,30,.85)'); g.addColorStop(1, 'rgba(120,50,10,.95)'); ctx.fillStyle = g; ctx.fillRect(dx - 150, dy - 230 + Math.sin(t * 2) * 3, 300, 240);
+  ctx.fillStyle = 'rgba(255,255,255,.25)'; ctx.fillRect(dx - 100, dy - 380, 18, 360); ctx.fillStyle = 'rgba(255,255,255,.12)'; ctx.fillRect(dx + 70, dy - 340, 10, 320); ctx.restore();
+  // stopper
+  ctx.fillStyle = 'rgba(255,235,210,.35)'; ctx.beginPath(); ctx.moveTo(dx - 30, dy - 470); ctx.lineTo(dx - 60, dy - 540); ctx.lineTo(dx, dy - 600); ctx.lineTo(dx + 60, dy - 540); ctx.lineTo(dx + 30, dy - 470); ctx.fill(); ctx.stroke();
+  // tumbler
+  const tx = 520, ty = 1460;
+  ctx.beginPath(); ctx.moveTo(tx - 85, ty - 190); ctx.lineTo(tx - 75, ty); ctx.lineTo(tx + 75, ty); ctx.lineTo(tx + 85, ty - 190); ctx.closePath();
+  ctx.fillStyle = 'rgba(255,230,190,.08)'; ctx.fill(); ctx.stroke();
+  ctx.save(); ctx.clip(); g = ctx.createLinearGradient(0, ty - 90, 0, ty); g.addColorStop(0, 'rgba(240,140,40,.8)'); g.addColorStop(1, 'rgba(130,55,10,.95)'); ctx.fillStyle = g; ctx.fillRect(tx - 90, ty - 90, 180, 90);
+  for (const [ix, iy, a] of [[-30, -110, .3], [25, -95, -.2]]) { ctx.save(); ctx.translate(tx + ix + Math.sin(t * 1.5 + ix) * 2, ty + iy); ctx.rotate(a); ctx.fillStyle = 'rgba(240,250,255,.45)'; ctx.strokeStyle = 'rgba(255,255,255,.8)'; ctx.lineWidth = 2; ctx.beginPath(); ctx.roundRect(-30, -30, 60, 60, 8); ctx.fill(); ctx.stroke(); ctx.restore(); }
+  ctx.restore();
+  ctx.restore(); ctx.filter = 'none';
+  // warm/cool grade
+  g = ctx.createLinearGradient(0, 0, W, 0); g.addColorStop(0, 'rgba(255,140,40,.12)'); g.addColorStop(1, 'rgba(60,110,200,.06)'); ctx.fillStyle = g; ctx.fillRect(0, 0, W, H);
+  ctx.fillStyle = `rgba(255,255,255,${(1 - smooth(0, .1, p)) * .85})`; ctx.fillRect(0, 0, W, H);
+  ctx.fillStyle = `rgba(0,0,0,${smooth(.92, 1, p)})`; ctx.fillRect(0, 0, W, H);
+}
+
+// ---------- SCENE 6: vintage classic, tracking arc ----------
+function scene6(t, d) {
+  const p = t / d, e = ease(p);
+  ctx.fillStyle = '#040404'; ctx.fillRect(0, 0, W, H);
+  // overhead strip lights (parallax)
+  const sh = lerp(160, -160, e);
+  for (let i = 0; i < 4; i++) {
+    ctx.save(); ctx.translate(sh * (1 + i * .25), 0); ctx.shadowColor = '#fff'; ctx.shadowBlur = 50; ctx.fillStyle = '#fff';
+    ctx.fillRect(-300 + i * 30, 260 + i * 70, 1700 - i * 80, 8 - i); ctx.restore();
+  }
+  // haze cone
+  let g = ctx.createLinearGradient(0, 260, 0, 1250); g.addColorStop(0, 'rgba(255,255,255,.14)'); g.addColorStop(1, 'rgba(255,255,255,0)'); ctx.fillStyle = g;
+  ctx.beginPath(); ctx.moveTo(-100, 260); ctx.lineTo(W + 100, 260); ctx.lineTo(W + 500, 1250); ctx.lineTo(-500, 1250); ctx.fill();
+  // floor
+  g = ctx.createLinearGradient(0, 1200, 0, H); g.addColorStop(0, '#121212'); g.addColorStop(1, '#020202'); ctx.fillStyle = g; ctx.fillRect(0, 1200, W, H);
+  // car (arc: translate + scale + slight vertical)
+  const L = lerp(1180, 1380, e), x = lerp(10, -330, e), y = lerp(1215, 1235, e);
+  const style = { vintage: true, color: '#a10d12', hi: '#ff6b5e', dark: '#2a0204', spin: -t * 2.2 };
+  // reflection
+  ctx.save(); ctx.translate(0, y); ctx.scale(1, -1); ctx.translate(0, -y); ctx.globalAlpha = .18; drawCar(ctx, x, y, L, { ...style, lights: false }); ctx.restore();
+  ctx.save(); ctx.globalAlpha = 1; const fg = ctx.createLinearGradient(0, y, 0, y + 420); fg.addColorStop(0, 'rgba(4,4,4,0)'); fg.addColorStop(1, 'rgba(4,4,4,1)'); ctx.fillStyle = fg; ctx.fillRect(0, y, W, 420); ctx.restore();
+  carShadow(ctx, x, y, L, .9);
+  drawCar(ctx, x, y, L, style);
+  // moving specular reflections of the strip lights, clipped to body
+  ctx.save(); ctx.translate(x, y); ctx.scale(L, L); vintageBodyPath(ctx); ctx.clip(); ctx.setTransform(1, 0, 0, 1, 0, 0);
+  for (let i = 0; i < 3; i++) {
+    const bx = ((lerp(1300, -400, e) + i * 520) % 1700 + 1700) % 1700 - 300;
+    const bg = ctx.createLinearGradient(bx - 120, 0, bx + 120, 0); bg.addColorStop(0, 'rgba(255,255,255,0)'); bg.addColorStop(.5, 'rgba(255,240,235,.55)'); bg.addColorStop(1, 'rgba(255,255,255,0)');
+    ctx.fillStyle = bg; ctx.beginPath(); ctx.moveTo(bx - 60, y - L * .36); ctx.lineTo(bx + 60, y - L * .36); ctx.lineTo(bx + 200, y); ctx.lineTo(bx + 80, y); ctx.fill();
+  }
+  // long horizontal strip reflection on the shoulder
+  ctx.fillStyle = 'rgba(255,255,255,.35)'; ctx.fillRect(0, y - L * .2, W, 4);
+  ctx.restore();
+  // edge vignette for reverence
+  g = ctx.createRadialGradient(W / 2, 900, 200, W / 2, 900, 1300); g.addColorStop(0, 'rgba(0,0,0,0)'); g.addColorStop(1, 'rgba(0,0,0,.75)'); ctx.fillStyle = g; ctx.fillRect(0, 0, W, H);
+  ctx.fillStyle = `rgba(0,0,0,${Math.max(1 - smooth(0, .1, p), smooth(.93, 1, p))})`; ctx.fillRect(0, 0, W, H);
+}
+
+// ---------- SCENE 7: pull-back, lights shut off section by section ----------
+function scene7(t, d, sw) {
+  const p = t / d;
+  const cam = { x: 0, y: -.2, z: lerp(14, -10, easeOut(clamp(p / .78))) };
+  const lightOn = z => { // sections switch off far -> near
+    const idx = Math.floor(z / 6); const tOff = sw.base + (7 - Math.min(7, idx)) * sw.step;
+    return t < tOff ? 1 : 0;
+  };
+  drawVault(t, cam, { cars: VAULT_CARS, lightOn, ambient: clamp(1 - (t - sw.base) / (sw.step * 8)) });
+  // end title
+  const ta = smooth(d - 2.6, d - 1.6, t);
+  if (ta > 0) {
+    ctx.save(); ctx.globalAlpha = ta; ctx.textAlign = 'center';
+    ctx.font = 'italic 400 46px PF'; ctx.fillStyle = 'rgba(255,255,255,.85)'; ctx.fillText('The Billionaire’s', W / 2, 760);
+    ctx.font = '700 92px PF'; const g = ctx.createLinearGradient(0, 790, 0, 1010); g.addColorStop(0, '#fff3c4'); g.addColorStop(.5, '#d9b25a'); g.addColorStop(1, '#a87d2c');
+    ctx.fillStyle = g; ctx.shadowColor = 'rgba(217,178,90,.5)'; ctx.shadowBlur = 40; ctx.fillText('SECRET', W / 2, 870); ctx.fillText('UNDERGROUND', W / 2, 975); ctx.fillText('VAULT', W / 2, 1080);
+    ctx.shadowBlur = 0; ctx.strokeStyle = 'rgba(217,178,90,.7)'; ctx.lineWidth = 2; ctx.beginPath(); ctx.moveTo(W / 2 - 160, 1130); ctx.lineTo(W / 2 + 160, 1130); ctx.stroke();
+    ctx.restore();
+  }
+}
+
+// ---------- frame ----------
+window.setup = (tl) => { TL = tl; };
+window.SWITCH = { base: 5.2, step: .55 };
+window.render = (t) => {
+  const s = TL.scenes.find(s => t >= s.start && t < s.end) || TL.scenes[TL.scenes.length - 1];
+  const lt = t - s.start, d = s.end - s.start;
+  ctx.save(); ctx.filter = 'none'; ctx.globalAlpha = 1; ctx.shadowBlur = 0;
+  [scene1, scene2, scene3, scene4, scene5, scene6, scene7][s.id - 1](lt, d, window.SWITCH);
+  ctx.restore();
+  // global grade: vignette + grain + subtle contrast
+  const vg = ctx.createRadialGradient(W / 2, H / 2, 500, W / 2, H / 2, 1250); vg.addColorStop(0, 'rgba(0,0,0,0)'); vg.addColorStop(1, 'rgba(0,0,0,.55)'); ctx.fillStyle = vg; ctx.fillRect(0, 0, W, H);
+  ctx.save(); ctx.globalAlpha = .055; ctx.globalCompositeOperation = 'overlay'; ctx.drawImage(grain[Math.floor(t * 24) % 4], 0, 0, W, H); ctx.restore();
+  // lower gradient for caption legibility
+  const cg = ctx.createLinearGradient(0, 1250, 0, 1700); cg.addColorStop(0, 'rgba(0,0,0,0)'); cg.addColorStop(.5, 'rgba(0,0,0,.35)'); cg.addColorStop(1, 'rgba(0,0,0,0)'); ctx.fillStyle = cg; ctx.fillRect(0, 1250, W, 450);
+  drawCaption(t);
+};
+window.grab = (q) => cv.toDataURL('image/jpeg', q || .92);
+</script></body></html>
