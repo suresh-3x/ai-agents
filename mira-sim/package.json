@@ -1,0 +1,9 @@
+{
+  "name": "mira-bhayandar-sim",
+  "private": true,
+  "type": "module",
+  "description": "Mira Bhayandar Simulator with a shared, server-run city",
+  "scripts": { "start": "node server/server.js" },
+  "engines": { "node": ">=20" },
+  "dependencies": { "ws": "^8.18.0" }
+}

@@ -1,0 +1,103 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Mira Bhayandar Simulator</title>
+<meta name="claude:search" content="An open-world 3D city simulator of Mira Bhayandar near Mumbai, built from OpenStreetMap data. You drive an auto-rickshaw, car, scooter, bus or truck, or walk, through the real streets, flyovers and stations while traffic, pedestrians, signals, local trains and the metro run by themselves. It has a day and night cycle, a minimap, a full city map to jump around, and passenger fares to earn. A three.js browser game.">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="theme-color" content="#1d2430">
+<link rel="manifest" href="manifest.webmanifest">
+<meta name="viewport" content="width=device-width,initial-scale=1,user-scalable=no,viewport-fit=cover">
+<style>
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #1d2430; font: 14px/1.4 system-ui, sans-serif; color: #fff; touch-action: none; user-select: none; -webkit-user-select: none; }
+  canvas#c { display: block; width: 100%; height: 100%; }
+  .hud { position: fixed; text-shadow: 0 1px 3px #000c; pointer-events: none; }
+  #top { left: 14px; top: 12px; font-size: 12px; opacity: .9; } #top b { font-size: 15px; }
+  #info { left: 14px; bottom: 14px; font-size: 13px; } #speed { font-size: 32px; font-weight: 700; font-variant-numeric: tabular-nums; }
+  #stats { right: 14px; top: 196px; text-align: right; font-size: 13px; font-variant-numeric: tabular-nums; } #money { font-size: 18px; font-weight: 700; color: #ffe08a; }
+  #job { left: 50%; top: 14px; transform: translateX(-50%); background: #000a; border-radius: 12px; padding: 8px 14px; display: none; align-items: center; gap: 10px; text-shadow: none; max-width: 70vw; }
+  #arrow { font-size: 22px; display: inline-block; color: #ffd23f; }
+  #toast { left: 50%; bottom: 90px; transform: translateX(-50%); background: #000b; border-radius: 10px; padding: 8px 14px; opacity: 0; transition: opacity .3s; text-shadow: none; }
+  #map { position: fixed; right: 12px; top: 12px; width: 170px; height: 170px; border-radius: 50%; border: 2px solid #fff9; box-shadow: 0 2px 10px #0006; }
+  #big { position: fixed; inset: 0; width: 100%; height: 100%; background: #10141cee; display: none; cursor: crosshair; }
+  #btns { position: fixed; right: 12px; bottom: 14px; display: flex; gap: 8px; flex-wrap: wrap; justify-content: flex-end; max-width: 60vw; }
+  button { font: 600 13px system-ui; color: #fff; background: #0009; border: 1px solid #fff6; border-radius: 10px; padding: 10px 13px; }
+  #stick { position: fixed; left: 24px; bottom: 96px; width: 116px; height: 116px; border-radius: 50%; background: #0004; border: 1px solid #fff5; display: none; }
+  #stick i { position: absolute; left: 38px; top: 38px; width: 40px; height: 40px; border-radius: 50%; background: #fffb; }
+    #help { position: fixed; inset: 0; display: none; place-items: center; background: #10141cc8; } #help > div { background: #1b2230; border: 1px solid #fff3; border-radius: 14px; padding: 18px 22px; max-width: min(640px, 88vw); line-height: 1.7; } #help b { font-size: 18px; } #help p { margin: 10px 0; opacity: .92; }
+  #road { display: inline-block; max-width: calc(100vw - 28px); }
+  @media (max-width: 760px) { #job { top: 262px !important; max-width: 88vw !important; } #toast { bottom: 170px !important; max-width: 86vw; text-align: center; } #btns { max-width: 74vw !important; gap: 6px !important; } button { padding: 8px 10px; } #info { bottom: 150px; } #pick button { width: 150px; } }
+  @media (pointer: coarse) { #stick { display: block; } #info { bottom: 224px; } }
+  #dash { position: fixed; left: 0; right: 0; bottom: 0; height: 17vh; display: none; pointer-events: none; background: linear-gradient(#0000, #14161a 38%); border-top-left-radius: 50% 60%; border-top-right-radius: 50% 60%; }
+  #wheel { position: absolute; left: 50%; bottom: -9vh; width: 26vh; height: 26vh; margin-left: -13vh; border-radius: 50%; border: 2.6vh solid #24272d; box-sizing: border-box; background: linear-gradient(#24272d, #24272d) center / 100% 2.4vh no-repeat; }
+  #pick { position: fixed; inset: 0; display: none; place-items: center; background: #10141cb8; text-align: center; } #pick h2 { margin: 0 0 4px; font-size: 26px; }
+  #pick .cards { display: flex; gap: 12px; flex-wrap: wrap; justify-content: center; margin: 16px 0 10px; } #pick button { width: 170px; padding: 16px 12px; font-size: 40px; line-height: 1.2; cursor: pointer; } #pick button:hover { background: #ffd23f; color: #111; border-color: #ffd23f; }
+  #pick b { display: block; font-size: 16px; } #pick button small { display: block; font-size: 12px; font-weight: 400; opacity: .85; }
+  #news { position: fixed; inset: 0; display: none; place-items: center; background: #10141cd8; text-align: center; } #news img { max-height: 82vh; max-width: 92vw; box-shadow: 0 6px 30px #000a; display: block; margin: 0 auto 10px; }
+  a.btn { font: 600 13px system-ui; color: #111; background: #ffd23f; border-radius: 10px; padding: 10px 13px; text-decoration: none; margin-right: 8px; }
+  #msg { position: fixed; inset: 0; display: grid; place-items: center; background: #1d2430; font-size: 16px; text-align: center; }
+  #msg small { display: block; opacity: .6; margin-top: 8px; }
+  #tt { position: fixed; inset: 0; display: none; place-items: center; background: #10141cc8; z-index: 5; } #tt > div { background: #1b2230; border: 1px solid #fff3; border-radius: 14px; padding: 16px 20px; width: min(760px, 92vw); max-height: 86vh; overflow: auto; line-height: 1.5; user-select: text; -webkit-user-select: text; }
+  #tt h2 { margin: 0 0 8px; font-size: 18px; } #tt h3 { margin: 10px 0 4px; font-size: 13px; color: #ffe08a; } #tt p { margin: 8px 0; } #tt table { border-collapse: collapse; width: 100%; font-variant-numeric: tabular-nums; } #tt td { padding: 2px 6px 2px 0; border-bottom: 1px solid #fff1; } #tt td:last-child { text-align: right; opacity: .8; }
+  #tt .tabs { display: flex; gap: 6px; margin-bottom: 6px; } #tt .tabs button.on { background: #ffd23f; color: #111; } #tt .cols { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 0 18px; } #tt .bus { display: flex; gap: 12px; margin: 10px 0; } #tt .no { min-width: 38px; height: 30px; display: grid; place-items: center; background: #ff8a3d; color: #111; border-radius: 6px; font-size: 15px; }
+  .dim { opacity: .65; } i.ln { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 6px; vertical-align: -1px; } b.go { color: #39e67b; }
+  #board { left: 14px; top: 56px; background: #000b; border-radius: 10px; padding: 8px 12px; font-size: 12px; display: none; text-shadow: none; min-width: 230px; } #board table { border-collapse: collapse; margin: 4px 0; font-variant-numeric: tabular-nums; } #board td { padding: 2px 10px 2px 0; } #board td:last-child { text-align: right; padding-right: 0; }
+  #padL, #touch { display: none; }
+  #rotate { position: fixed; inset: 0; z-index: 9; display: none; place-items: center; background: #10141cf2; text-align: center; padding: 24px; } #rotate b { font-size: 20px; } #rotate p { opacity: .8; max-width: 300px; margin: 10px auto 16px; }
+  #tFull { right: calc(192px + env(safe-area-inset-right)); top: calc(122px + env(safe-area-inset-top)); width: 46px; height: 46px; font-size: 22px !important; border-radius: 12px !important; }
+  @media (max-height: 480px) { body.touch #tFull { right: calc(140px + env(safe-area-inset-right)); top: calc(122px + env(safe-area-inset-top)); } }
+  body.touch #padL { display: block; position: fixed; left: 0; bottom: 0; width: 46vw; height: 72vh; }
+  body.touch #stick { display: block; left: calc(30px + env(safe-area-inset-left)); bottom: calc(40px + env(safe-area-inset-bottom)); opacity: .45; pointer-events: none; transition: opacity .15s; } body.touch #stick.live { opacity: 1; bottom: auto; transition: none; }
+  body.touch #touch { display: block; } #touch button { position: fixed; touch-action: none; -webkit-touch-callout: none; border-radius: 50%; font-size: 13px; padding: 0; background: #000a; border: 2px solid #fff5; box-shadow: 0 2px 10px #0006; }
+  #touch button.down, #touch button.on { background: #ffd23f; color: #111; border-color: #ffd23f; transform: scale(.94); }
+  #tGas { right: calc(18px + env(safe-area-inset-right)); bottom: calc(22px + env(safe-area-inset-bottom)); width: 96px; height: 96px; font-size: 15px !important; background: #1f7a3acc !important; }
+  #tBrake { right: calc(124px + env(safe-area-inset-right)); bottom: calc(18px + env(safe-area-inset-bottom)); width: 78px; height: 78px; background: #8a2020cc !important; }
+  #tGas.down { background: #39e67b !important; } #tBrake.down { background: #ff5a4a !important; }
+  #tAct { right: calc(26px + env(safe-area-inset-right)); bottom: calc(132px + env(safe-area-inset-bottom)); width: 80px; height: 50px; border-radius: 14px !important; background: #ffd23fdd !important; color: #111; font-weight: 700; }
+  #tStunt { right: calc(126px + env(safe-area-inset-right)); bottom: calc(110px + env(safe-area-inset-bottom)); width: 74px; height: 44px; border-radius: 14px !important; }
+  #tHorn { right: calc(212px + env(safe-area-inset-right)); bottom: calc(22px + env(safe-area-inset-bottom)); width: 54px; height: 54px; font-size: 22px !important; }
+  #tMenu { right: calc(192px + env(safe-area-inset-right)); top: calc(14px + env(safe-area-inset-top)); width: 46px; height: 46px; font-size: 22px !important; border-radius: 12px !important; }
+  #tCam { right: calc(192px + env(safe-area-inset-right)); top: calc(68px + env(safe-area-inset-top)); width: 46px; height: 46px; font-size: 20px !important; border-radius: 12px !important; }
+  body.touch.walking #tGas, body.touch.walking #tBrake { display: none; } body.touch.walking #tStunt { right: calc(26px + env(safe-area-inset-right)); bottom: calc(196px + env(safe-area-inset-bottom)); } body.touch.walking #tHorn { display: none; }
+  body.touch #btns { display: none; } body.touch.menu #btns { display: flex; position: fixed; left: 50%; right: auto; top: 50%; bottom: auto; transform: translate(-50%, -50%); max-width: 86vw; justify-content: center; background: #0b0f16ee; padding: 14px; border-radius: 16px; border: 1px solid #fff3; z-index: 4; }
+  body.touch.menu #btns button { padding: 14px 16px; font-size: 15px; min-width: 96px; }
+  body.touch #info { bottom: auto; top: calc(52px + env(safe-area-inset-top)); left: calc(14px + env(safe-area-inset-left)); } body.touch #speed { font-size: 24px; } body.touch #board { top: calc(116px + env(safe-area-inset-top)); } body.touch #credit { display: none !important; }
+  body.touch #map { width: 150px; height: 150px; } body.touch #stats { top: 172px; }
+  @media (max-height: 480px) { body.touch #map { width: 112px; height: 112px; } body.touch #tMenu, body.touch #tCam { right: calc(140px + env(safe-area-inset-right)); } body.touch #stats { top: 130px; } body.touch #board { display: none !important; } }
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<div id="top" class="hud"><b>Mira Bhayandar Simulator</b></div>
+<div id="credit" style="display:none;position:fixed;left:14px;top:34px;max-width:min(30vw, calc(100vw - 220px));white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font:10px system-ui;color:#fffa;text-shadow:0 1px 2px #000;pointer-events:none">Imagery © Esri, Maxar, Earthstar Geographics · Map © OpenStreetMap contributors · Models: Quaternius, Poly by Google, Jasmine Roberts · Sky and asphalt: Poly Haven</div>
+<div id="info" class="hud"><span id="speed">0</span> km/h<br><span id="road"></span></div>
+<div id="stats" class="hud"><span id="money">₹0</span><br><span id="aura"></span><br><span id="clock"></span></div>
+<div id="job" class="hud"><span id="arrow">↑</span><span id="jobText"></span></div>
+<div id="toast" class="hud"></div>
+<div id="board" class="hud"></div>
+<canvas id="map" width="170" height="170"></canvas>
+<div id="rotate"><div><div style="font-size:54px">📱↻</div><b>Turn your phone sideways</b><p id="rotTip">The simulator plays best in landscape, full screen.</p><button id="rotFull">Full screen</button> <button id="rotNo">Play in portrait</button></div></div>
+<div id="padL"></div>
+<div id="stick"><i></i></div>
+<div id="touch"><button id="tMenu" aria-label="Menu">☰</button><button id="tCam" aria-label="Camera">🎥</button><button id="tFull" aria-label="Full screen">⛶</button><button id="tHorn" aria-label="Horn">📯</button><button id="tStunt">Drift</button><button id="tAct">Get out</button><button id="tBrake">BRAKE</button><button id="tGas">GAS</button></div>
+<div id="btns"><button id="bF">Get out</button><button id="bG">Garage</button><button id="bH">Help</button><button id="bP">News</button><button id="bM">Map</button><button id="bT">Timetable</button><button id="bL">Day book</button><button id="bB">Mechanic</button><button id="bV">Camera</button><button id="bR">Rain</button><button id="bN">Night</button></div>
+<div id="dash"><i id="wheel"></i></div>
+<canvas id="big"></canvas>
+<div id="news"><div><img id="newsImg" alt="Today's front page"><a id="newsSave" class="btn" download="mira-bhayandar-times.jpg">Save</a><button id="newsX">Close</button></div></div>
+<div id="help"><div><b>How to play</b>
+<p>Phone: drag on the left to steer or walk · GAS and BRAKE on the right · yellow button: get in or out · ☰: everything else · drag on the right: look around</p>
+<p>W A S D or arrows: drive or walk · Space: brake · Shift: run<br>F: get in or out · G: garage · M: city map (click to jump) · V: camera<br>N: night or day · R: rain · H: horn · P: today's newspaper · T: train, metro and bus timetables · drag: look around</p>
+<p>Auto, car or sedan: passengers · scooter: food orders · truck: goods · bus: a real MBMT route, stop by stop<br>On foot: F beside a standing local train to ride it (stations show live departure boards); stop at a cart for vada pav; walk into a baraat to dance</p>
+<p>Fuel runs down as you drive: stop under a petrol pump canopy (orange on the map) to fill up and get repairs · B: call a mechanic or a fuel bottle to you · L: the day book, with three targets a day<br>Potholes and crashes wear the vehicle down and can give you a puncture</p>
+<p>Three horns move a cow · Shift on a scooter: wheelie · Space while turning in a car: drift<br>Hard rain floods the roads · fast over a speed breaker: air time</p>
+<button id="helpX">Got it</button></div></div>
+<div id="tt"><div><h2>Timetables · <span id="ttClock"></span></h2><div class="tabs"><button data-tab="rail">Local trains</button><button data-tab="metro">Metro</button><button data-tab="bus">Buses</button><span style="flex:1"></span><button id="ttX">Close</button></div><div id="ttBody"></div></div></div>
+<div id="pick"><div><h2>Pick your ride</h2>Change it any time with G or the Garage button
+<div class="cards"><button data-k="bike">🛵<b>Scooter</b><small>Squeezes through traffic. Street dogs love it.</small></button><button data-k="sedan">🚗<b>Sexy sedan</b><small>Fast and shiny. Potholes hurt more.</small></button><button data-k="auto">🛺<b>Auto</b><small>Passengers by the meter.</small></button><button data-k="bus">🚌<b>MBMT bus</b><small>Real city routes, stop by stop.</small></button><button data-k="walk">🚶<b>On foot</b><small>Walk, eat vada pav, ride the local.</small></button></div></div></div>
+<div id="msg"><div><span>Starting…</span><small>Map data © OpenStreetMap contributors</small></div></div>
+<script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"}}</script>
+<script type="module" src="src/main.js"></script>
+</body>
+</html>

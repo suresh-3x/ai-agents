@@ -1,0 +1,10 @@
+{
+ "name": "Mira Bhayandar Simulator",
+ "short_name": "MB Simulator",
+ "start_url": ".",
+ "display": "fullscreen",
+ "orientation": "landscape",
+ "background_color": "#1d2430",
+ "theme_color": "#1d2430",
+ "icons": []
+}
