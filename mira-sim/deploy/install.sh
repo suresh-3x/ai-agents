@@ -12,7 +12,8 @@ PORT="${PORT:-80}"
 
 echo "== packages"
 export DEBIAN_FRONTEND=noninteractive
-apt-get update -qq && apt-get install -y -qq git curl ca-certificates xz-utils >/dev/null
+APT="apt-get -o DPkg::Lock::Timeout=600 -qq"   # a freshly installed server may still be updating itself: wait for it
+$APT update && $APT install -y git curl ca-certificates xz-utils >/dev/null
 
 echo "== Node.js"
 if ! command -v node >/dev/null || [ "$(node -p 'process.versions.node.split(".")[0]')" -lt 20 ]; then
